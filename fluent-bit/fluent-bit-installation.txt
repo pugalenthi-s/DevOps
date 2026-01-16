@@ -1,0 +1,139 @@
+URL - https://docs.fluentbit.io/manual/data-pipeline/outputs/s3
+
+
+1)
+helm repo add fluent https://fluent.github.io/helm-charts
+helm repo update
+helm search repo fluent-bit
+
+2) kubectl create namespace fluent-bit-logging
+
+3) kubectl create secret generic fluentbit-s3-creds -n logging --from-literal=AWS_ACCESS_KEY_ID=AKIAVNH6N6GCWHMSTHO4H --from-literal=AWS_SECRET_ACCESS_KEY=ITm+vNjemXC0uQ+LFmnEyuFkfrMvs78
+
+4) helm install fluent-bit fluent/fluent-bit -n fluent-bit-logging -f values.yaml
+
+5) 
+k get pods -n fluent-bit-logging -o wide
+kubectl get pod fluent-bit-9wm9c -n fluent-bit-logging -o jsonpath='{.metadata.uid}'
+
+path - /var/lib/kubelet/pods/$uid/volumes/kubernetes.io~empty-dir/buffer/
+
+6) helm uninstall fluent-bit -n fluent-bit-logging
+
+values.yaml
+=======================
+kind: DaemonSet
+
+image:
+  repository: fluent/fluent-bit
+  tag: "3.0"
+
+serviceAccount:
+  create: true
+  name: fluent-bit
+
+env:
+  - name: AWS_ACCESS_KEY_ID
+    valueFrom:
+      secretKeyRef:
+        name: fluentbit-s3-creds
+        key: AWS_ACCESS_KEY_ID
+  - name: AWS_SECRET_ACCESS_KEY
+    valueFrom:
+      secretKeyRef:
+        name: fluentbit-s3-creds
+        key: AWS_SECRET_ACCESS_KEY
+
+config:
+  service: |
+    [SERVICE]
+        Flush        5
+        Daemon       Off
+        Log_Level    info
+        HTTP_Server  On
+        HTTP_Listen  0.0.0.0
+        HTTP_Port    2020
+        HTTP_Max_Buffer_Size  128k
+
+  parsers: |
+    [PARSER]
+        Name        cri
+        Format      regex
+        Regex       ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<log>.*)$
+        Time_Key    time
+        Time_Format %Y-%m-%dT%H:%M:%S.%L%z
+
+  inputs: |
+    [INPUT]
+        Name              tail
+        Path              /var/log/containers/*.log
+        Parser            cri
+        Tag               kube.*
+        Refresh_Interval  10
+        Rotate_Wait       30
+        Mem_Buf_Limit     50MB
+        Skip_Long_Lines   On
+
+  filters: |
+    [FILTER]
+        Name                kubernetes
+        Match               kube.*
+        Kube_Tag_Prefix     kube.var.log.containers.
+        Merge_Log           Off
+        Keep_Log            On
+
+    [FILTER]
+        Name   grep
+        Match  kube.*
+        Regex  $kubernetes['namespace_name'] ipf-service
+
+    [FILTER]
+        Name   grep
+        Match  kube.*
+        Regex  $kubernetes['container_name'] gatewayservice
+
+  outputs: |
+    [OUTPUT]
+        Name              s3
+        Match             kube.*
+        bucket            cw-gatewaylogs-bucket
+        region            us-east-1
+        log_key           log
+        total_file_size   10M
+        upload_timeout    5m
+        store_dir         /buffers
+        compression       gzip
+        use_put_object    Off
+        s3_key_format     /gatewayservice-logs/%Y%m%d%H%M_$UUID.log.gz
+
+extraVolumes:
+  - name: buffer
+    emptyDir: {}
+
+extraVolumeMounts:
+  - name: buffer
+    mountPath: /buffers
+
+resources:
+  limits:
+    cpu: 200m
+    memory: 300Mi
+  requests:
+    cpu: 100m
+    memory: 150Mi
+==============================================================
+
++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+AWS S3 Bucket commands:
+=======================
+
+aws sts get-caller-identity
+aws s3 ls
+aws s3 ls s3://cw-gatewaylogs-bucket
+
+aws s3 cp test.log s3://cw-gatewaylogs-bucket
+aws s3 cp s3://cw-gatewaylogs-bucket/test.log .
+aws s3 cp s3://cw-gatewaylogs-bucket/test.log -   (to cat file)
+
+aws s3 rm s3://cw-gatewaylogs-bucket/gatewayservice-logs/ --recursive   - (To remove all files)
